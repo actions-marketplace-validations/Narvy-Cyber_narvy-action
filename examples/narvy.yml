@@ -1,0 +1,36 @@
+# Copy to .github/workflows/narvy.yml in your repository.
+# Scans the source on every push to main and every pull request, then the release APK.
+name: Narvy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write   # SARIF upload to code scanning
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Narvy-Cyber/narvy-action@v1
+        with:
+          fail-on: high
+
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: ./gradlew assembleRelease
+      - uses: Narvy-Cyber/narvy-action@v1
+        with:
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          category: narvy-apk
+          fail-on: ""   # report only

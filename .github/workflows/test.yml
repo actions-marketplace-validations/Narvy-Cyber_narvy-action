@@ -1,0 +1,90 @@
+name: Self-test
+
+# Runs the action from this checkout on a deliberately vulnerable fixture and checks
+# that the SARIF report holds the expected rules and that the fail-on gate fires.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  findings-fail-the-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: narvy
+        uses: ./
+        continue-on-error: true
+        with:
+          path: demo/vulnerable-flask
+          fail-on: high
+          upload-sarif: "false"
+          cache-vulndb: "false"
+      - name: Check outputs and SARIF
+        env:
+          OUTCOME: ${{ steps.narvy.outcome }}
+          RC: ${{ steps.narvy.outputs.exit-code }}
+          FINDINGS: ${{ steps.narvy.outputs.findings }}
+          SARIF: ${{ steps.narvy.outputs.sarif-file }}
+        run: |
+          echo "outcome=$OUTCOME rc=$RC findings=$FINDINGS sarif=$SARIF"
+          test "$OUTCOME" = failure
+          test "$RC" = 1
+          test "$FINDINGS" -ge 2
+          python3 - "$SARIF" <<'PY'
+          import json, sys
+          s = json.load(open(sys.argv[1], encoding="utf-8"))
+          rules = {r["ruleId"] for run in s["runs"] for r in run["results"]}
+          print(sorted(rules))
+          for want in ("formatted-sql-string-to-execute", "subprocess-shell-true-with-var"):
+              assert want in rules, want
+          PY
+
+  apk:
+    # A public, deliberately vulnerable APK, checked by sha256.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download the test APK
+        run: |
+          curl -fsSL -o test.apk https://github.com/dineshshetty/Android-InsecureBankv2/releases/download/2.3.1/InsecureBankv2.apk
+          echo "b18af2a0e44d7634bbcdf93664d9c78a2695e050393fcfbb5e8b91f902d194a4  test.apk" | sha256sum -c -
+      - id: narvy
+        uses: ./
+        with:
+          path: test.apk
+          fail-on: ""
+          upload-sarif: "false"
+          cache-vulndb: "false"
+      - name: Check outputs and SARIF
+        env:
+          RC: ${{ steps.narvy.outputs.exit-code }}
+          FINDINGS: ${{ steps.narvy.outputs.findings }}
+          SARIF: ${{ steps.narvy.outputs.sarif-file }}
+        run: |
+          echo "rc=$RC findings=$FINDINGS sarif=$SARIF"
+          test "$RC" = 0
+          test "$FINDINGS" -ge 1
+          python3 - "$SARIF" <<'PY'
+          import json, sys
+          s = json.load(open(sys.argv[1], encoding="utf-8"))
+          rules = {r["ruleId"] for run in s["runs"] for r in run["results"]}
+          print(sorted(rules))
+          assert "AND-CONF-001" in rules, "debuggable manifest not reported"
+          PY
+
+  no-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: narvy
+        uses: ./
+        with:
+          path: demo/vulnerable-flask
+          fail-on: ""
+          upload-sarif: "false"
+          cache-vulndb: "false"
+      - run: test "${{ steps.narvy.outputs.exit-code }}" = 0

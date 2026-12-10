@@ -1,0 +1,144 @@
+name: Narvy scan
+description: Static security scan of Android, iOS and web/backend code with narvy-cli, with SARIF for GitHub code scanning.
+author: Narvy
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  version:
+    description: narvy-cli version installed from PyPI (exact version).
+    required: false
+    default: "1.3.14"
+  path:
+    description: What to scan. A source folder (default the repository root), or an .apk, .aab or .ipa file.
+    required: false
+    default: "."
+  fail-on:
+    description: Fail the job when a finding is at or above this severity (critical, high, medium, low, any). Empty string = never fail on findings.
+    required: false
+    default: "high"
+  sarif-file:
+    description: Where the SARIF report is written.
+    required: false
+    default: "narvy-results.sarif"
+  upload-sarif:
+    description: 'Upload the SARIF report to GitHub code scanning ("true" or "false"). Needs the security-events: write permission.'
+    required: false
+    default: "true"
+  category:
+    description: Code scanning category, to tell several Narvy runs apart in the same repository.
+    required: false
+    default: "narvy"
+  cache-vulndb:
+    description: Keep the vulnerability database in the Actions cache between runs ("true" or "false").
+    required: false
+    default: "true"
+  python-version:
+    description: Python used to run narvy-cli (3.10 or later).
+    required: false
+    default: "3.12"
+  args:
+    description: Extra arguments passed to `narvy scan`, for example "--sbom sbom.json".
+    required: false
+    default: ""
+
+outputs:
+  sarif-file:
+    description: Path of the SARIF report.
+    value: ${{ steps.scan.outputs.sarif-file }}
+  findings:
+    description: Number of results in the SARIF report.
+    value: ${{ steps.scan.outputs.findings }}
+  exit-code:
+    description: Exit code of `narvy scan` (0 clean or under the threshold, 1 threshold reached, 2 partial scan, 3 bad target, 4 scan error).
+    value: ${{ steps.scan.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install narvy-cli
+      shell: bash
+      env:
+        NARVY_VERSION: ${{ inputs.version }}
+      run: |
+        python -m pip install --disable-pip-version-check --quiet "narvy-cli==${NARVY_VERSION}"
+        narvy --version
+
+    - name: UTC day for the vulnerability database cache key
+      id: vulndb-day
+      if: inputs.cache-vulndb == 'true'
+      shell: bash
+      run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the vulnerability database
+      if: inputs.cache-vulndb == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/narvy/vulndb
+        key: narvy-vulndb-${{ steps.vulndb-day.outputs.day }}
+        restore-keys: narvy-vulndb-
+
+    # The scan step never fails by itself: SARIF is uploaded first, the gate runs last.
+    - name: narvy scan
+      id: scan
+      shell: bash
+      env:
+        NARVY_TARGET: ${{ inputs.path }}
+        NARVY_FAIL_ON: ${{ inputs.fail-on }}
+        NARVY_SARIF: ${{ inputs.sarif-file }}
+        NARVY_ARGS: ${{ inputs.args }}
+        NARVY_TELEMETRY: "0"
+        PYTHONIOENCODING: utf-8
+      run: |
+        set +e
+        mkdir -p "$(dirname "$NARVY_SARIF")"
+        cmd=(narvy scan "$NARVY_TARGET" --output sarif --file "$NARVY_SARIF")
+        if [ -n "$NARVY_FAIL_ON" ]; then cmd+=(--fail-on "$NARVY_FAIL_ON"); fi
+        if [ -n "$NARVY_ARGS" ]; then read -r -a extra <<< "$NARVY_ARGS"; cmd+=("${extra[@]}"); fi
+        "${cmd[@]}"
+        rc=$?
+        findings=0
+        if [ -f "$NARVY_SARIF" ]; then
+          findings=$(python -c 'import json,sys; print(sum(len(r.get("results") or []) for r in json.load(open(sys.argv[1], encoding="utf-8")).get("runs", [])))' "$NARVY_SARIF")
+          echo "sarif-exists=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "sarif-exists=false" >> "$GITHUB_OUTPUT"
+        fi
+        {
+          echo "exit-code=$rc"
+          echo "findings=$findings"
+          echo "sarif-file=$NARVY_SARIF"
+        } >> "$GITHUB_OUTPUT"
+        echo "narvy scan exit code $rc, $findings result(s) in $NARVY_SARIF"
+
+    - name: Save the vulnerability database
+      if: always() && inputs.cache-vulndb == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/narvy/vulndb
+        key: narvy-vulndb-${{ steps.vulndb-day.outputs.day }}
+
+    - name: Upload SARIF to code scanning
+      if: always() && inputs.upload-sarif == 'true' && steps.scan.outputs.sarif-exists == 'true'
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+        category: ${{ inputs.category }}
+
+    - name: Gate
+      if: always()
+      shell: bash
+      env:
+        RC: ${{ steps.scan.outputs.exit-code }}
+      run: |
+        case "${RC:-4}" in
+          0) echo "narvy: nothing at or above the threshold" ;;
+          1) echo "::error::narvy: at least one finding at or above the fail-on threshold"; exit 1 ;;
+          2) echo "::error::narvy: nothing reached the threshold, but part of the scan did not run (result not certified clean)"; exit 2 ;;
+          *) echo "::error::narvy scan failed (exit code ${RC:-unknown})"; exit "${RC:-4}" ;;
+        esac
