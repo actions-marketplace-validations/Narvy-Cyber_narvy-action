@@ -49,7 +49,7 @@ Full workflow: [`examples/narvy.yml`](examples/narvy.yml).
 
 | Input | Default | Meaning |
 |---|---|---|
-| `version` | `1.3.14` | narvy-cli version installed from PyPI |
+| `version` | `1.3.15` | narvy-cli version installed from PyPI |
 | `path` | `.` | Source folder, or `.apk` / `.aab` / `.ipa` file |
 | `fail-on` | `high` | `critical`, `high`, `medium`, `low` or `any`; empty = never fail on findings |
 | `sarif-file` | `narvy-results.sarif` | Where the SARIF report is written |
