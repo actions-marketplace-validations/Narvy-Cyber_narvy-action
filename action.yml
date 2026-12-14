@@ -104,6 +104,12 @@ runs:
         rc=$?
         findings=0
         if [ -f "$NARVY_SARIF" ]; then
+          # narvy writes paths relative to the scanned folder; code scanning needs
+          # them relative to the repository root to link alerts to files.
+          prefix="$(python -c 'import os,sys; w=os.path.realpath(sys.argv[1]); t=os.path.realpath(sys.argv[2]); r=os.path.relpath(t, w).replace(os.sep, "/"); print(r if os.path.isdir(t) and r != "." and not r.startswith("..") else "")' "${GITHUB_WORKSPACE:-$PWD}" "$NARVY_TARGET")"
+          if [ -n "$prefix" ]; then
+            python "$GITHUB_ACTION_PATH/scripts/rebase_sarif_paths.py" "$NARVY_SARIF" "$prefix"
+          fi
           findings=$(python -c 'import json,sys; print(sum(len(r.get("results") or []) for r in json.load(open(sys.argv[1], encoding="utf-8")).get("runs", [])))' "$NARVY_SARIF")
           echo "sarif-exists=true" >> "$GITHUB_OUTPUT"
         else
