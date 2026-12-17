@@ -9,7 +9,7 @@ inputs:
   version:
     description: narvy-cli version installed from PyPI (exact version).
     required: false
-    default: "1.3.16"
+    default: "1.3.17"
   path:
     description: What to scan. A source folder (default the repository root), or an .apk, .aab or .ipa file.
     required: false
